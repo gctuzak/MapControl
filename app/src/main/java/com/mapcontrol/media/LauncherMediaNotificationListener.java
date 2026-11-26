@@ -76,6 +76,23 @@ public final class LauncherMediaNotificationListener extends NotificationListene
         NavigationSource.onNotificationPosted(this, sbn);
     }
 
+    /**
+     * GEÇİCİ araç testi (2026-11-26): Google Haritalar rotası varmadan sessizce bitiyor. Bildirimin neden kaldırıldığı
+     * (1 tıklama, 2 kullanıcı, 8 uygulama iptal etti, 9 paket değişti...) ve son metni yazılır; sonra varsayılan yol.
+     */
+    @Override
+    public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap, int reason) {
+        if (sbn != null && "com.google.android.apps.maps".equals(sbn.getPackageName())) {
+            android.os.Bundle x = sbn.getNotification().extras;
+            com.mapcontrol.util.DiagJournal.event("bildirim", "google kaldirildi neden=" + reason + " id=" + sbn.getId()
+                    + " kategori=" + sbn.getNotification().category
+                    + " baslik=" + x.getCharSequence(android.app.Notification.EXTRA_TITLE)
+                    + " metin=" + x.getCharSequence(android.app.Notification.EXTRA_TEXT)
+                    + " alt=" + x.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT));
+        }
+        super.onNotificationRemoved(sbn, rankingMap, reason);
+    }
+
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
         GoogleMapsNavNotificationCoordinator.onNotificationRemoved(this, sbn);
