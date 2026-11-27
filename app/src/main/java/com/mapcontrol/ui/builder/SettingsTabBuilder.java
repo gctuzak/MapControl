@@ -103,6 +103,8 @@ public class SettingsTabBuilder {
         }
         createDiagnosticsSection(createSettingsCard(settingsTabContent));
         createServiceModeSection(createSettingsCard(settingsTabContent));
+        // Yalnız debug derlemede kart ekler (src/debug); normal sürümde boş.
+        com.mapcontrol.debugtools.UsbBackup.addSettings(context, settingsTabContent);
 
         Button advancedToggle = new Button(context);
         advancedToggle.setText(R.string.ui_advanced_show);
