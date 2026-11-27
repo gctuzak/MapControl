@@ -41,6 +41,7 @@ public final class MapControlApplication extends Application {
             return;
         }
         featuresStarted = true;
+        com.mapcontrol.debugtools.UsbBackup.onAppStart(this); // yalnız debug derlemede iş yapar
         com.mapcontrol.util.MainLoopShield.install();
         finishRecordingOnCrash();
         com.mapcontrol.util.ProcessExitLog.reportAsync(this);
