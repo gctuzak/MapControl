@@ -58,6 +58,7 @@ public class UsbBackupService extends Service {
     private static final int NOTIF_ONGOING = 7301;
     private static final int NOTIF_DONE = 7302;
     private static final long POLL_MS = 15_000L;
+    private static final long FULL_WAIT_MS = 5 * 60_000L;
     private static final long SYNC_EVERY = 64L * 1024 * 1024;
 
     /** Ekranda gösterilen durum (aynı süreçte ayarlar kartı okur). */
@@ -170,12 +171,22 @@ public class UsbBackupService extends Service {
                 setStatus(full ? "Bellek doldu. Daha büyük bir bellek tak; kaldığı yerden sürer."
                         : "Kesildi, yeniden denenecek: " + e, -1);
                 com.mapcontrol.util.DiagJournal.event("usbyedek", "hata: " + e);
+                if (full) waitWhileSameVolumes(FULL_WAIT_MS);
             }
             sleep(POLL_MS);
         }
         status = "Kapalı";
         percent = -1;
         stopSelf();
+    }
+
+    /** Bellek doluyken boşuna denemesin: süre dolana ya da bellek değişene (çıkarıldı/başkası takıldı) kadar bekler. */
+    private void waitWhileSameVolumes(long ms) {
+        List<File> before = removableVolumes(this);
+        long end = System.currentTimeMillis() + ms;
+        while (active() && System.currentTimeMillis() < end && before.equals(removableVolumes(this))) {
+            sleep(POLL_MS);
+        }
     }
 
     // ------------------------------------------------------------------ bellek bulma
@@ -438,12 +449,12 @@ public class UsbBackupService extends Service {
                 pos += n;
                 sinceSync += n;
                 if (sinceSync >= SYNC_EVERY) {
-                    out.getFD().sync();
+                    syncQuietly(out.getFD());
                     sinceSync = 0;
                 }
                 progress(doneBefore + pos, total, index, count, false);
             }
-            out.getFD().sync();
+            syncQuietly(out.getFD());
         }
         if (i.dst.exists() && !i.dst.delete()) throw new IOException("eski hedef silinemedi: " + i.dst);
         if (!tmp.renameTo(i.dst)) throw new IOException("yeniden adlandırılamadı: " + i.dst);
@@ -480,7 +491,7 @@ public class UsbBackupService extends Service {
              Writer w = new OutputStreamWriter(fo, StandardCharsets.UTF_8)) {
             for (String s : lines) w.write(s + "\n");
             w.flush();
-            fo.getFD().sync();
+            syncQuietly(fo.getFD());
         }
     }
 
@@ -513,6 +524,14 @@ public class UsbBackupService extends Service {
                 .setOnlyAlertOnce(true);
         if (pct >= 0) b.setProgress(100, pct, false);
         return b.build();
+    }
+
+    /** Bazı USB bağlamaları (FUSE) fsync desteklemez; o zaman kapatma ile yazılır, kopya kesilmez. */
+    private static void syncQuietly(java.io.FileDescriptor fd) {
+        try {
+            fd.sync();
+        } catch (java.io.SyncFailedException ignored) {
+        }
     }
 
     private static String now() {
