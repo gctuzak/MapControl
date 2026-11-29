@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import com.mapcontrol.R
+import com.mapcontrol.util.DiagJournal
 
 /**
  * 3D araçta cama ya da tavana dokununca açılan düğme balonu. Hiçbir şey düğmeye basılmadan araca gitmez. Açıkken araç
@@ -70,6 +71,9 @@ internal class GlassMenu(private val activity: Activity) {
             addView(card, FrameLayout.LayoutParams(activity.dp(WIDTH_DP), WRAP))
         }
         var popup: PopupWindow? = null
+        /** Önceki okuma bitmeden yenisi kuyruğa girmez (yavaş araç servisinde birikip düğmeyi bekletmesin). */
+        private var reading = false
+        private var noDataLogged = false
 
         private val tick = object : Runnable {
             override fun run() {
@@ -101,10 +105,27 @@ internal class GlassMenu(private val activity: Activity) {
         }
 
         private fun refresh() {
+            if (reading) return
+            reading = true
             io.runSafely {
-                val r = car.read()
-                main.post { readings = r; render() }
+                val r = try {
+                    car.read()
+                } catch (t: Throwable) {
+                    DiagJournal.event("Cam", "okuma hatası: $t")
+                    null
+                }
+                main.post {
+                    reading = false
+                    if (r != null) { readings = r; render() }
+                }
             }
+        }
+
+        /** "Veri okunamadı" araçta teşhis edilebilsin: balon başına bir kez ham okumalar günlüğe. */
+        private fun logNoData(r: GlassReadings, state: GlassMenuState) {
+            if (state.note != GlassNote.NO_DATA || noDataLogged) return
+            noDataLogged = true
+            DiagJournal.event("Cam", "veri yok hedef=${title()} $r")
         }
 
         private fun title(): String = activity.getString(
@@ -124,6 +145,7 @@ internal class GlassMenu(private val activity: Activity) {
                 busy -> GlassMenuState()
                 else -> GlassLogic.menu(r, target, allWindows)
             }
+            if (r != null && state != null) logNoData(r, state)
             val key = title() to state
             if (key == shown) return
             if (shown != null) lastActivity = SystemClock.uptimeMillis()

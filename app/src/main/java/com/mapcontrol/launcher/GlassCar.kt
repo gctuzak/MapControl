@@ -31,7 +31,7 @@ private class RealGlassCar(private val context: Context) : GlassCar {
         WidgetWriter.attach(context)
         val proxy = CarInfoProxy.getInstance()
         if (!proxy.isServiceConnnected) proxy.init(context)
-        if (config3 == null) config3 = OemEolConfigReader.readConfig3Bytes()
+        if (config3 == null) config3 = OemEolConfigReader.readConfig3Bytes(context)
         fun cs(id: Int) = CarInfoRead.read(VDEventCarInfo.MODULE_CAR_SETTING, id)?.firstOrNull()
         fun ro(id: Int) = CarInfoRead.readOnly(id)?.firstOrNull()
         return GlassReadings(
