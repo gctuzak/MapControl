@@ -41,7 +41,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.mapcontrol"
+        applicationId (providers.gradleProperty("appId").orNull ?: "com.mapcontrol")
         minSdk 29
         targetSdk 28
         versionCode 31
