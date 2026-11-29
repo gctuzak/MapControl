@@ -9,3 +9,14 @@ You may obtain a copy of the License at
 A plain-language description of what the software can change, and the
 limitation of liability to the maximum extent permitted by law, is in the
 DISCLAIMER file. That file does not modify this License.
+
+Third-party content
+
+app/src/main/assets/car3d/jaecoo7.glb is based on "2025 Chery Jaecoo J7"
+by 007 (https://sketchfab.com/tangwang920), source
+https://sketchfab.com/3d-models/2025-chery-jaecoo-j7-b79411ae7d784317a147e9ec280f9fc5,
+licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+Changes: interior replaced with simple shapes, glass made opaque, wheels
+replaced with a newly modelled rim, a sunroof shade added, moving parts and
+lamps separated, textures reduced and geometry compressed. The changes are
+made by tools/car3d/prepare_j7.py.

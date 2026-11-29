@@ -100,6 +100,11 @@ android {
         jvmTarget = '1.8'
     }
 
+    androidResources {
+        // 3D araç modeli olduğu gibi okunur (zaten sıkıştırılmış ikili)
+        noCompress 'glb'
+    }
+
     packaging {
         jniLibs {
             pickFirsts += ['**/libc++_shared.so']
@@ -110,6 +115,9 @@ android {
 dependencies {
     // Kotlin kaynakları için
     implementation 'androidx.core:core-ktx:1.12.0'
+    // Ana ekrandaki 3D araç (Jaecoo 7): Filament çizici ve glTF yükleyici. 1.76+ Java 21 sınıfları içerir (Jetifier okuyamaz).
+    implementation 'com.google.android.filament:filament-android:1.75.1'
+    implementation 'com.google.android.filament:gltfio-android:1.75.1'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
 
     implementation('io.sentry:sentry-android:8.24.0') {

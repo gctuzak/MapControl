@@ -45,7 +45,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     private val floor = FloorView(activity)
     private val ambient = arrayOf(AmbientView(activity), AmbientView(activity))
     /** Araç ve açılan parçaları (kapı/bagaj/kaput animasyonu); görünüm gövdenin dışına taşan açık parçaları da kapsar. */
-    private val car = CarStageView(activity).apply {
+    private val car = CarStageView(activity, allow3d = true).apply {
         contentDescription = activity.getString(R.string.launcher_sahne_car)
         // Kapı hareketi sürerken her kare yeniden çizilir; arkadaki statik zemin bu sürede donanım katmanından tek doku
         // olarak basılır, hareket bitince katman bırakılır.
@@ -64,7 +64,8 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     private var carSeeded = false
     private var carW = 0
     /** Araç dikey mi (burun yukarı; Ana ekran ayarı). Değişince etkinlik yeniden kurulur ([HomeScreenPrefs.signature]). */
-    private val vertical = HomeScreenPrefs.carVertical(activity)
+    /** 3D araç her düzende aynı açıdan, yatay kutuda durur (dar dikey kutu çapraz aracı ve dokunuş alanını kırpar). */
+    private val vertical = HomeScreenPrefs.carVertical(activity) && !car.is3d
     /** Aracın gövde kutusu (sahne pikseli; açılan parçalar hariç); ölçü değişmedikçe yeniden hesaplanmaz. */
     private var carBox = StageFit.Box(0f, 0f, 0f, 0f)
     /**
@@ -290,6 +291,8 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         clipToPadding = false
         addView(floor)
         ambient.forEach { addView(it) }
+        car.onRender2d = { applyGround(); requestLayout() }
+        applyGround()
         addView(car)
         addView(rangeBlock)
         addView(lockChip)
@@ -516,6 +519,12 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     }
 
     /** Kapak rengi, çalma durumu ve sürüş modundan ışığı seçer (mod değişince etkinlik yeniden kurulduğu için mod burada okunur). */
+    /** Zemin çizimi yalnız 2D araçta (3D'de platform var); ortam ışığı 3D'de aracın arkasında hale olur. */
+    private fun applyGround() {
+        floor.hidden = car.is3d
+        ambient.forEach { it.invalidate() }
+    }
+
     private fun refreshAmbient() = setAmbient(AmbientModeColor.decide(coverColor, mediaPlaying, LauncherTheme.driveMode))
 
     /** Ortam rengini yumuşakça değiştirir: arka görünüm yeni renkte belirir, öndeki söner (yalnızca alfa canlanır). */
@@ -575,10 +584,12 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         if (portraitLayout) driveModeChip.measure(exactly(lockChip.measuredWidth), exactly(lockChip.measuredHeight))
         fitCar(w, h)
         carW = carBox.width.toInt()
-        car.measure(exactly(car.widthFor(carW)), exactly(car.heightFor(carW)))
+        // 3D araç sahnenin tüm genişliğine çizilir (boyu kamera belirler: [Car3DLayer] EDGE); dokunuş alanı da onunla büyür.
+        if (car.is3d) car.measure(exactly(w), exactly((car.heightFor(carW) * CAR_3D_HEIGHT).toInt()))
+        else car.measure(exactly(car.widthFor(carW)), exactly(car.heightFor(carW)))
         floor.setCar(frameBox)
-        val aw = (frameBox.width * AMBIENT_RX * 2).toInt()
-        val ah = (frameBox.height * AMBIENT_RY * 2).toInt()
+        val aw = if (car.is3d) w else (frameBox.width * AMBIENT_RX * 2).toInt()
+        val ah = if (car.is3d) (car.measuredHeight * HALO_3D_H).toInt() else (frameBox.height * AMBIENT_RY * 2).toInt()
         ambient.forEach { it.measure(exactly(aw), exactly(ah)) }
         val side = side(w)
         strip.measure(MeasureSpec.makeMeasureSpec(w - 2 * side, MeasureSpec.AT_MOST), exactly(context.dp(StageStrip.HEIGHT_DP)))
@@ -665,6 +676,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         val trunkLeft = carBox.left + carBox.width * trunkOverlayX / CarAnimSpec.BASE_W
         trunkShiftNeed = if (tall) StageFit.tallTrunkShift(w.toFloat(), frameBox, context.dpF(FIT_GAP_DP), trunkFrac, noseFrac)
         else (rangeRight + context.dpF(FIT_GAP_DP) - trunkLeft).coerceIn(0f, context.dpF(TRUNK_SHIFT_MAX_DP))
+        if (car.is3d) trunkShiftNeed = 0f // 3D kapak yana taşmaz; büyük araç kaydırılırsa ekran dışına çıkar
         if (shiftAnim == null) applyShift(if (trunkOpen) trunkShiftNeed else 0f)
         // Dikey ekranda şerit yokken araç sahnenin tam ortasında durur (kutu şerit payına göre yerleştiği için yukarıda kalır).
         centerNeed = if (VehicleProfile.active.portrait) {
@@ -768,15 +780,21 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         // Dikeyde araç, ortam ışığı ve zemin gövde kutusunun merkezi etrafında -90° döner (burun yukarı).
         val pcx = (carBox.left + carBox.right) / 2f
         val pcy = (carBox.top + carBox.bottom) / 2f
+        var carL = carBox.left.toInt() - car.carLeft(carW)
+        var carT = carBox.top.toInt() - car.carTop(carW)
+        if (car.is3d) {
+            // Yatayda sahne boyunca, dikeyde 2D kutunun merkezinde.
+            carL = 0
+            carT += (car.heightFor(carW) - car.measuredHeight) / 2
+        }
+        car.layout(carL, carT, carL + car.measuredWidth, carT + car.measuredHeight)
         ambient.forEach {
-            val al = (acx - it.measuredWidth / 2f).toInt()
-            val at = (acy - it.measuredHeight / 2f).toInt()
-            it.layout(al, at, al + it.measuredWidth, at + it.measuredHeight)
+            // 3D: hale görüntünün ortasında, aracın üst gövdesi hizasında (platformun arkasından taşar).
+            val al = (if (car.is3d) carL + car.measuredWidth / 2f else acx) - it.measuredWidth / 2f
+            val at = (if (car.is3d) carT + car.measuredHeight * HALO_3D_CY else acy) - it.measuredHeight / 2f
+            it.layout(al.toInt(), at.toInt(), al.toInt() + it.measuredWidth, at.toInt() + it.measuredHeight)
             rotateAbout(it, pcx, pcy)
         }
-        val carL = carBox.left.toInt() - car.carLeft(carW)
-        val carT = carBox.top.toInt() - car.carTop(carW)
-        car.layout(carL, carT, carL + car.measuredWidth, carT + car.measuredHeight)
         rotateAbout(car, pcx, pcy)
         floor.setTurn(if (vertical) VERTICAL_TURN else 0f, pcx, pcy)
         val side = side(w)
@@ -925,6 +943,10 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
             invalidate()
         }
 
+        /** 3D araçta zemin çizilmez: elipsler yandan / üstten çekilmiş 2D araç için; 3D görüntüyle örtüşmez. */
+        var hidden = false
+            set(value) { field = value; invalidate() }
+
         /** Dikey araç: zemin ışıkları ve gölgeler aracın merkezi etrafında döner. */
         private var turn = 0f
         private var turnX = 0f
@@ -982,7 +1004,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         override fun onDraw(canvas: Canvas) {
             val w = width
             val h = height
-            if (w <= 0 || h <= 0) return
+            if (hidden || w <= 0 || h <= 0) return
             if (w != builtW || h != builtH) build(w, h)
             val save = canvas.save()
             canvas.translate(shift, shiftY)
@@ -1023,6 +1045,11 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
         /** Bagaj açıkken aracın en çok sağa kayması ve geçiş süresi. */
         const val TRUNK_SHIFT_MAX_DP = 60f
         const val TRUNK_SHIFT_MS = 420L
+        /** 3D araç görünümünün 2D kutuya göre yüksekliği. */
+        const val CAR_3D_HEIGHT = 1.4f
+        /** 3D hale: görüntü yüksekliğine göre boyu ve merkezi. */
+        const val HALO_3D_H = 0.95f
+        const val HALO_3D_CY = 0.44f
         /** Ortalanan aracın sahne altında bırakacağı en az boşluk. */
         const val CENTER_BOTTOM_DP = 8f
         const val FUEL_BAR_DP = 84

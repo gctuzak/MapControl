@@ -21,6 +21,7 @@ object HomeScreenPrefs {
     private const val KEY_HOME_KEY_MAPCONTROL = "homeKeyMapControl"
     private const val KEY_CAR_VERTICAL = "car_vertical"
     private const val KEY_CAR_MODEL = "car_model"
+    private const val KEY_CAR_3D = "car_3d"
     private const val KEY_T7_AIR_BUTTONS = "t7_air_buttons"
 
     /** "Araç ekranı": 0 = Otomatik (ekrandan), 1 = Tiggo 7, 2 = Tiggo 8, 3 = Dikey (Jaecoo). Launcher bir sonraki öne gelişinde yeniden kurulur. */
@@ -38,6 +39,14 @@ object HomeScreenPrefs {
 
     @JvmStatic fun setCarVertical(context: Context, vertical: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_CAR_VERTICAL, vertical).apply()
+    }
+
+    /** Ana ekrandaki araç 3D model mi (modelin 3D hali varsa; [CarModel.scene3d]); varsayılan açık. */
+    @JvmStatic fun car3d(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_CAR_3D, true)
+
+    @JvmStatic fun setCar3d(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_CAR_3D, on).apply()
     }
 
     /**
@@ -131,7 +140,7 @@ object HomeScreenPrefs {
     /** Launcher'ın kurulumda okuduğu tercihlerin özeti; farklıysa açık launcher yeniden kurulmalıdır. */
     @JvmStatic fun signature(context: Context): String {
         val gen = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_LAYOUT_RESET_GEN, 0)
-        return "${themeIndex(context)}|${driveAccent(context)}|${bottomBarIndex(context)}|${autoDriveLayout(context)}|$gen|${VehicleProfile.compute(context).key}|${carVertical(context)}|${CarModel.compute(context).key}|${t7AirButtons(context)}"
+        return "${themeIndex(context)}|${driveAccent(context)}|${bottomBarIndex(context)}|${autoDriveLayout(context)}|$gen|${VehicleProfile.compute(context).key}|${carVertical(context)}|${car3d(context)}|${CarModel.compute(context).key}|${t7AirButtons(context)}"
     }
 
     /** Ana ekranı doğrudan düzenleme modunda açar. */
