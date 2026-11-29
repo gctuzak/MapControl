@@ -662,7 +662,33 @@ class CarStageView(context: Context, allow3d: Boolean = false) : ViewGroup(conte
             }
             return true
         }
+        val tap = onGlassTap
+        if (tap != null && event.actionMasked == MotionEvent.ACTION_UP) {
+            // Katman dokunuş kutusundan taşar: koordinat katmanın kendi köşesine göre.
+            val hit = v.hitGlass(event.x - v.left, event.y - v.top)
+            if (hit != null) {
+                val c = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                super.onTouchEvent(c)
+                c.recycle()
+                val at = IntArray(2)
+                v.getLocationInWindow(at)
+                val self = IntArray(2)
+                getLocationInWindow(self)
+                tap(hit.first, hit.second.map { floatArrayOf(it[0] + at[0], it[1] + at[1]) }, event.x + self[0], event.y + self[1])
+                return true
+            }
+        }
         return super.onTouchEvent(event)
+    }
+
+    /**
+     * 3D araçta cama / tavana dokunuş (hedef, camın pencere koordinatındaki köşeleri, dokunuş yeri); verilmezse her
+     * dokunuş araç detayını açar.
+     */
+    internal var onGlassTap: ((GlassTarget, List<FloatArray>, Float, Float) -> Unit)? = null
+
+    fun holdView(on: Boolean) {
+        view3d?.holdView(on)
     }
 
     private var dragCancelled = false
