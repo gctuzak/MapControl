@@ -295,12 +295,20 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     /** Spor ekranından araç detayı. */
     fun openCarDetail() = openDetail()
 
+    private val glassMenu = GlassMenu(activity)
+
     init {
         clipChildren = false
         clipToPadding = false
+        car.onGlassTap = { target, outline, x, y ->
+            if (!locked) {
+                car.holdView(true)
+                glassMenu.show(target, outline, x, y, car) { car.holdView(false) }
+            }
+        }
         addView(floor)
         ambient.forEach { addView(it) }
-        car.onRender2d = { applyGround(); requestLayout() }
+        car.onRender2d = { glassMenu.dismiss(); applyGround(); requestLayout() }
         applyGround()
         addView(car)
         addView(rangeBlock)
@@ -343,6 +351,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     }
 
     override fun onHidden() {
+        glassMenu.dismiss()
         sources.forEach { it.onHidden() }
         TripSource.remove(tripListener)
         if (SahneCover.listener === artListener) SahneCover.listener = null
@@ -353,6 +362,7 @@ class SahneStage(private val activity: Activity, private val portraitLayout: Boo
     }
 
     override fun release() {
+        glassMenu.dismiss()
         detail?.dialog?.dismiss()
         detail = null
         vehicle.onSummary = null

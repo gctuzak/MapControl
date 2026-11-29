@@ -208,6 +208,10 @@ public final class OemEolConfigReader {
      * Ana iş parçacığını bekletmeden configs4/configs5 okur.
      * Dizi yoksa {@code null}.
      */
+    public static int[] readConfig3Bytes() {
+        return readPersistConfig(ReserveKeys.CAR_CONFIG_3);
+    }
+
     public static int[] readConfig4Bytes() {
         return readPersistConfig(ReserveKeys.CAR_CONFIG_4);
     }

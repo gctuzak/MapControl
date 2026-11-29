@@ -229,6 +229,47 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         requestFrame()
     }
 
+    /** Dokunulabilir camlar (model uzayında, kapalı konum); model yüklenince dolar. */
+    private var glassFaces: List<CarTapProjection.Face> = emptyList()
+    private var tapCamera: CarTapProjection.Camera? = null
+
+    /** (x, y: bu görünümün koordinatı) bir cama ya da tavana geliyorsa hedef ve ekrandaki köşeleri. */
+    fun hitGlass(x: Float, y: Float): Pair<GlassTarget, List<FloatArray>>? {
+        val c = tapCamera?.takeIf { !failed } ?: return null
+        val face = CarTapProjection.hit(c, glassFaces, x, y) ?: return null
+        return face.target to (CarTapProjection.outline(c, face) ?: return null)
+    }
+
+    /** Balon açıkken araç varsayılan bakışa dönmesin (vurgu camın üstünde kalsın). */
+    fun holdView(on: Boolean) {
+        returnAnim?.cancel()
+        removeCallbacks(returnRun)
+        if (!on) postDelayed(returnRun, RETURN_DELAY_MS)
+    }
+
+    /** Nesnenin dünya kutusu (alt, üst köşe); düğümler yalnız ötelenmiş. */
+    private fun worldBox(e: Engine, entity: Int): Pair<FloatArray, FloatArray>? {
+        val rm = e.renderableManager
+        if (entity == 0 || !rm.hasComponent(entity)) return null
+        val box = com.google.android.filament.Box()
+        rm.getAxisAlignedBoundingBox(rm.getInstance(entity), box)
+        val world = FloatArray(16)
+        val tm = e.transformManager
+        tm.getWorldTransform(tm.getInstance(entity), world)
+        return FloatArray(3) { box.center[it] - box.halfExtent[it] + world[12 + it] } to
+            FloatArray(3) { box.center[it] + box.halfExtent[it] + world[12 + it] }
+    }
+
+    private fun buildGlassFaces(e: Engine) {
+        val faces = ArrayList<CarTapProjection.Face>()
+        for (i in windowNodes.indices) worldBox(e, windowNodes[i])?.let { faces += CarTapProjection.windowFace(i, it.first, it.second) }
+        worldBox(e, sunroof)?.let { (lo, hi) ->
+            // Arka sabit cam gövdenin parçası: yüz ön panelden arkaya uzatılır.
+            faces += CarTapProjection.roofFace(maxOf(-lo[0], hi[0]) + ROOF_TAP_MARGIN, hi[1], lo[2] - ROOF_TAP_BACK, hi[2] + ROOF_TAP_MARGIN)
+        }
+        glassFaces = faces
+    }
+
     fun setLights(l: CarLights, animate: Boolean) {
         lights = l
         lampTarget[LAMP_HEAD] = if (l.head) 1f else 0f
@@ -403,6 +444,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         shadeNode = a.getFirstEntityByName(NODE_SHADE)
         for (i in NODE_DOORS.indices) doorNodes[i] = a.getFirstEntityByName(NODE_DOORS[i])
         for (i in NODE_WINDOWS.indices) windowNodes[i] = a.getFirstEntityByName(NODE_WINDOWS[i])
+        buildGlassFaces(e) // pozlar uygulanmadan: camlar kapalı yerinde
         val tm = e.transformManager
         for (n in intArrayOf(tailgate, hoodNode, sunroof, shadeNode) + doorNodes + windowNodes) {
             if (n == 0) continue
@@ -721,6 +763,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         val ey = cy + dist * sin(pr)
         val ez = cz + dist * cos(pr) * cos(yr)
         cam.lookAt(ex, ey, ez, cx, cy, cz, 0.0, 1.0, 0.0)
+        tapCamera = CarTapProjection.Camera(floatArrayOf(ex.toFloat(), ey.toFloat(), ez.toFloat()),
+            floatArrayOf(cx.toFloat(), cy.toFloat(), cz.toFloat()), FOV_DEG, w, h)
     }
 
     companion object {
@@ -790,6 +834,9 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         private const val WINDOW_MS = 2200f
         private const val SUNROOF_TRAVEL = 0.52f
         private const val SUNROOF_LIFT = 0.03f
+        /** Tavan dokunma yüzünün ön panel kutusuna eklediği paylar (m). */
+        private const val ROOF_TAP_MARGIN = 0.1f
+        private const val ROOF_TAP_BACK = 0.9f
 
         /** Varsayılan bakış: sol ön çapraz (burun solda), hafif yukarıdan. */
         private const val DEFAULT_YAW = 40f
