@@ -123,4 +123,16 @@ class GlassLogicTest {
         assertNull(GlassLogic.powerControl(IntArray(4)))
         assertNull(GlassLogic.roofType(null))
     }
+
+    @Test fun localConfigHexDecodesPowerWindowsAndPercentRoof() {
+        val config = GlassLogic.parseConfigHex("509acce002104a82\n")
+        assertEquals(true, GlassLogic.powerControl(config))
+        assertEquals(2, GlassLogic.roofType(config))
+    }
+
+    @Test fun malformedLocalConfigIsRejected() {
+        listOf(null, "", "509acce002104a", "509acce002104a8200", "509acce002104a8g").forEach {
+            assertNull(GlassLogic.parseConfigHex(it))
+        }
+    }
 }

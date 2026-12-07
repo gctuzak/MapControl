@@ -10,6 +10,7 @@ import com.mapcontrol.util.DiagJournal
 import com.mapcontrol.vehicle.CarInfoRead
 import com.mapcontrol.vehicle.VehicleSunroofController
 import com.mapcontrol.vehicle.material.OemEolConfigReader
+import java.io.File
 
 /** Cam / tavan balonunun araç tarafı. [read] ve [send] arka iş parçacığında çağrılır. */
 internal interface GlassCar {
@@ -31,7 +32,7 @@ private class RealGlassCar(private val context: Context) : GlassCar {
         WidgetWriter.attach(context)
         val proxy = CarInfoProxy.getInstance()
         if (!proxy.isServiceConnnected) proxy.init(context)
-        if (config3 == null) config3 = OemEolConfigReader.readConfig3Bytes(context)
+        if (config3 == null) config3 = localConfig3() ?: OemEolConfigReader.readConfig3Bytes(context)
         fun cs(id: Int) = CarInfoRead.read(VDEventCarInfo.MODULE_CAR_SETTING, id)?.firstOrNull()
         fun ro(id: Int) = CarInfoRead.readOnly(id)?.firstOrNull()
         return GlassReadings(
@@ -50,6 +51,19 @@ private class RealGlassCar(private val context: Context) : GlassCar {
         )
     }
 
+    /**
+     * Bazı araçlar yapılandırma servisini üçüncü parti uygulamaya açmıyor. O araçta değer aracın kendi sistem günlüğünden
+     * okunup bu dosyaya bir kez yazılır (on altı haneli onaltılık metin). Dosya varsa servisten önce o okunur: bağlanamayan
+     * servis her balonda saniyelerce bekletiyordu. Dosya yoksa ya da bozuksa servise bakılır; o da vermezse komut gitmez.
+     */
+    private fun localConfig3(): IntArray? {
+        val file = File(context.filesDir, LOCAL_CONFIG3)
+        if (!file.isFile) return null
+        val parsed = GlassLogic.parseConfigHex(runCatching { file.readText() }.getOrNull())
+        DiagJournal.event("Cam", "yapılandırma yerel dosyadan: ${if (parsed != null) "okundu" else "geçersiz"}")
+        return parsed
+    }
+
     override fun send(action: GlassAction, target: GlassTarget, readings: GlassReadings): Boolean {
         val (id, value) = if (target is GlassTarget.Window) {
             GlassLogic.VR_WINDOW to (GlassLogic.windowCode(action, target.index) ?: return false)
@@ -61,10 +75,16 @@ private class RealGlassCar(private val context: Context) : GlassCar {
         val sent = LauncherEdition.sendItemValue(CarInfoProxy.getInstance(), VDEventCarInfo.MODULE_VR, id, value)
         DiagJournal.event("Cam", "istek=$action hedef=${(target as? GlassTarget.Window)?.index ?: "tavan"} vr=$id deger=$value " +
             "gönderildi=$sent perde=${readings.shade} konum=${readings.roofPosi} tip=${readings.roofType}")
+        if (sent && target is GlassTarget.Window) {
+            ExtraSource.expectWindows(GlassLogic.expectedWindows(action, target.index).mapKeys { WINDOW_PARTS[it.key] })
+        }
         return sent
     }
 
     private companion object {
+        const val LOCAL_CONFIG3 = "vehicle_configs3.hex"
+        /** [GlassTarget.Window] sırası. */
+        val WINDOW_PARTS = listOf(BodyPart.WINDOW_LF, BodyPart.WINDOW_RF, BodyPart.WINDOW_LR, BodyPart.WINDOW_RR)
         /** OEM ID_NON_PWR_OFF_SWT: 1 iken sesli komut cam ve tavanı reddeder. */
         const val CS_ACCESSORY_POWER = 237
         const val CS_WINDOW_LOCK = 168

@@ -87,6 +87,15 @@ internal object GlassLogic {
         else -> null
     }
 
+    /** Cam komutunun beklenen sonucu: cam sırası -> açık mı. Cam komutu olmayan istek boş. */
+    fun expectedWindows(action: GlassAction, index: Int): Map<Int, Boolean> = when (action) {
+        GlassAction.WINDOW_OPEN -> if (index in 0..3) mapOf(index to true) else emptyMap()
+        GlassAction.WINDOW_CLOSE -> if (index in 0..3) mapOf(index to false) else emptyMap()
+        GlassAction.ALL_OPEN, GlassAction.ALL_VENT -> (0..3).associateWith { true }
+        GlassAction.ALL_CLOSE -> (0..3).associateWith { false }
+        else -> emptyMap()
+    }
+
     /**
      * Perde / tavan komutu (VR öğesi, değer): aracın sesli komutunun gönderdiği tek yazma. Bu tavan tipinde karşılığı
      * olmayan istek null.
@@ -228,6 +237,15 @@ internal object GlassLogic {
 
     /** Bir şey hareket ediyor mu (balon kendiliğinden kapanmasın). */
     fun moving(r: GlassReadings): Boolean = roofMoving(r) || shadeMoving(r.shade)
+
+    /** Tam 8 baytlık onaltılık yapılandırma metni; başka her şey null. */
+    fun parseConfigHex(text: String?): IntArray? {
+        val hex = text?.trim() ?: return null
+        if (!CONFIG_HEX.matches(hex)) return null
+        return IntArray(8) { hex.substring(it * 2, it * 2 + 2).toInt(16) }
+    }
+
+    private val CONFIG_HEX = Regex("[0-9a-fA-F]{16}")
 
     /** Yapılandırma bloğu 3'ten (en az 8 bayt) 54 numaralı öğe: cam / tavan elektrik kontrolü. */
     fun powerControl(config3: IntArray?): Boolean? =
