@@ -49,6 +49,26 @@ public class ClusterDisplayManager {
         this.handler = new Handler(Looper.getMainLooper());
     }
 
+    /**
+     * Yalnız harita alanını bildirir ve kümede gösterimi açar/kapatır; uygulama başlatmaz. Araç testi içindir
+     * (debug). 0 kapatır, diğer değerler kümenin alan numarasıdır. {@code perspective} harita görünüm kipidir (0 varsayılan).
+     */
+    public static void sendNaviArea(int area, int perspective) {
+        boolean show = area != 0;
+        VDNaviDisplayArea payloadDA = new VDNaviDisplayArea();
+        payloadDA.setNaviDisplayArea(area);
+        payloadDA.setNaviDisplayAreaResult(String.valueOf(show));
+        VDBus.getDefault().set(VDNaviDisplayArea.createEvent(VDEventCarLan.NAVIGATION_DISPLAY_AREA, payloadDA));
+
+        VDNaviDisplayCluster payload = new VDNaviDisplayCluster();
+        payload.setNaviFrontDeskStatus(String.valueOf(show));
+        payload.setDisplayCluster(String.valueOf(show));
+        payload.setPerspective(perspective);
+        payload.setPerspectiveResult("false");
+        payload.setRequestDisplayNaviArea("false");
+        VDBus.getDefault().set(VDNaviDisplayCluster.createEvent(VDEventCarLan.NAVIGATION_DISPLAY_TO_CLUSTER, payload));
+    }
+
     public void openClusterDisplay() {
         final int session = openSessionId.incrementAndGet();
         try {

@@ -8,6 +8,7 @@ import android.content.Intent;
 public class UsbBackupReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        NavTripLog.export(context);
         UsbBackupService.startIfEnabled(context, intent != null ? String.valueOf(intent.getAction()) : "yayın");
     }
 }

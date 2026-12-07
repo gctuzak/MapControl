@@ -119,6 +119,7 @@ public class MapControlService extends Service {
         super.onCreate();
         com.mapcontrol.util.DiagJournal.event("hizmet", "MapControlService onCreate");
         createNotificationChannel();
+        com.mapcontrol.debugtools.NaviAreaProbe.start(this); // yalnız debug derlemede iş yapar
         BootSession.noteServiceStart(this);
         handler = new Handler(Looper.getMainLooper());
         com.mapcontrol.nav.HudNavigationManager.get(this).start();

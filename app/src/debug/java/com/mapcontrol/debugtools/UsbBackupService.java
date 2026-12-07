@@ -4,8 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -34,6 +36,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Yalnız debug derlemede: takılı USB belleğe aracın okunabilen her şeyini dosya dosya kopyalar.
@@ -69,6 +74,23 @@ public class UsbBackupService extends Service {
     private Thread worker;
     private NotificationManager nm;
     private long lastUi;
+
+    // Tanılama: takılan kopya hata fırlatmayabilir (yazma/okuma çağrısı dönmez). Ayrı iş parçacığı bunu günlüğe yazar.
+    private static final long STALL_MS = 60_000L;
+    /** Kopyalanan dosya ve konumu; kopya yokken null. */
+    private volatile String current;
+    /** Dosya üzerinde son başlanan adım: takılan çağrının okuma mı yazma mı olduğunu ayırır. */
+    private volatile String step = "hazırlık";
+    private volatile long movedAt;
+    private int loggedPercent = -1;
+    private ScheduledExecutorService watchdog;
+    private final BroadcastReceiver volumeEvents = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            com.mapcontrol.util.DiagJournal.event("usbyedek", "bellek olayı: " + intent.getAction() + " "
+                    + intent.getData() + " (yedek %" + percent + ", " + current + ")");
+        }
+    };
 
     // ------------------------------------------------------------------ dışarıdan
 
@@ -115,6 +137,34 @@ public class UsbBackupService extends Service {
         nm.createNotificationChannel(new NotificationChannel("usb_yedek_tamam", "USB yedek tamamlandı",
                 NotificationManager.IMPORTANCE_HIGH));
         startForeground(NOTIF_ONGOING, ongoing("Başlıyor…", -1));
+        IntentFilter media = new IntentFilter();
+        for (String a : new String[]{Intent.ACTION_MEDIA_MOUNTED, Intent.ACTION_MEDIA_UNMOUNTED,
+                Intent.ACTION_MEDIA_EJECT, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_BAD_REMOVAL}) {
+            media.addAction(a);
+        }
+        media.addDataScheme("file");
+        registerReceiver(volumeEvents, media);
+        watchdog = Executors.newSingleThreadScheduledExecutor();
+        watchdog.scheduleWithFixedDelay(this::reportStall, STALL_MS, STALL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Yalnız birim durumlarını okur: takılı bellekte dosya sistemi çağrısı bu iş parçacığını da kilitlerdi. */
+    private void reportStall() {
+        try {
+            String file = current;
+            long idle = System.currentTimeMillis() - movedAt;
+            if (file == null || idle < STALL_MS) return;
+            StringBuilder states = new StringBuilder();
+            StorageManager sm = getSystemService(StorageManager.class);
+            if (sm != null) {
+                for (StorageVolume v : sm.getStorageVolumes()) {
+                    if (v.isRemovable()) states.append(v.getState()).append(' ');
+                }
+            }
+            com.mapcontrol.util.DiagJournal.event("usbyedek", "ilerleme yok " + (idle / 1000) + " sn: %" + percent
+                    + ", adım: " + step + ", " + file + ", bellek durumu: " + (states.length() == 0 ? "görünmüyor" : states));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -138,6 +188,8 @@ public class UsbBackupService extends Service {
     public void onDestroy() {
         running = false;
         if (worker != null) worker.interrupt();
+        if (watchdog != null) watchdog.shutdownNow();
+        unregisterReceiver(volumeEvents);
         super.onDestroy();
     }
 
@@ -166,6 +218,7 @@ public class UsbBackupService extends Service {
                     runBackup(t);
                 }
             } catch (Throwable e) {
+                current = null;
                 String m = String.valueOf(e.getMessage());
                 boolean full = m.contains("ENOSPC") || m.toLowerCase(Locale.ROOT).contains("no space");
                 setStatus(full ? "Bellek doldu. Daha büyük bir bellek tak; kaldığı yerden sürer."
@@ -324,6 +377,9 @@ public class UsbBackupService extends Service {
         for (int n = 0; n < s.items.size(); n++) {
             UsbBackupPlan.Item i = s.items.get(n);
             if (!active()) return;
+            movedAt = System.currentTimeMillis();
+            current = i.src.getAbsolutePath();
+            step = "bellekte hedefe bakılıyor";
             if (!t.volume.isDirectory()) throw new IOException("bellek çıkarıldı");
             if (UsbBackupPlan.done(i.dst.length(), i.dst.isFile(), i.length)) {
                 skipped++;
@@ -334,6 +390,7 @@ public class UsbBackupService extends Service {
             progress(done, total, n + 1, s.items.size(), free > 0 && remaining > free);
         }
 
+        current = null;
         writeLines(new File(meta, "baglantilar.txt"), s.links);
         writeLines(new File(meta, "okunamayan.txt"), s.unreadable);
         List<String> list = new ArrayList<>();
@@ -420,6 +477,7 @@ public class UsbBackupService extends Service {
         long from = tmp.isFile() ? UsbBackupPlan.resumeFrom(tmp.length(), i.length) : 0;
 
         FileInputStream in;
+        step = "kaynak açılıyor";
         try {
             in = new FileInputStream(i.src);
             in.getChannel().position(i.offset + from);
@@ -427,6 +485,7 @@ public class UsbBackupService extends Service {
             unreadable.add(i.src.getAbsolutePath());
             return false;
         }
+        step = "bellekte dosya açılıyor";
         try (FileInputStream src = in; RandomAccessFile out = new RandomAccessFile(tmp, "rw")) {
             out.setLength(from);
             out.seek(from);
@@ -435,6 +494,7 @@ public class UsbBackupService extends Service {
             while (pos < i.length) {
                 if (!active()) return false;
                 int n;
+                step = "kaynaktan okuma";
                 try {
                     n = src.read(buf, 0, (int) Math.min(buf.length, i.length - pos));
                 } catch (IOException readErr) {
@@ -445,17 +505,23 @@ public class UsbBackupService extends Service {
                     unreadable.add(i.src.getAbsolutePath() + " (kopyalanırken boyu değişti)");
                     return false;
                 }
+                step = "belleğe yazma";
                 out.write(buf, 0, n);
                 pos += n;
                 sinceSync += n;
+                movedAt = System.currentTimeMillis();
+                current = i.src.getAbsolutePath() + " @" + pos + "/" + i.length;
                 if (sinceSync >= SYNC_EVERY) {
+                    step = "belleğe boşaltma (fsync)";
                     syncQuietly(out.getFD());
                     sinceSync = 0;
                 }
                 progress(doneBefore + pos, total, index, count, false);
             }
+            step = "belleğe boşaltma (fsync) ve kapatma";
             syncQuietly(out.getFD());
         }
+        step = "bellekte yeniden adlandırma";
         if (i.dst.exists() && !i.dst.delete()) throw new IOException("eski hedef silinemedi: " + i.dst);
         if (!tmp.renameTo(i.dst)) throw new IOException("yeniden adlandırılamadı: " + i.dst);
         return true;
@@ -502,6 +568,10 @@ public class UsbBackupService extends Service {
         if (now - lastUi < 2000) return;
         lastUi = now;
         int pct = total == 0 ? 0 : (int) Math.min(100, done * 100 / total);
+        if (pct != loggedPercent) {
+            loggedPercent = pct;
+            com.mapcontrol.util.DiagJournal.event("usbyedek", "ilerleme %" + pct + ", " + n + "/" + all + ", " + current);
+        }
         setStatus(String.format(Locale.ROOT, "Kopyalanıyor %%%d  (%.2f / %.2f GB, %d/%d dosya)%s",
                 pct, done / 1e9, total / 1e9, n, all,
                 tooSmall ? "\nUyarı: bellekteki boş yer kalan veriden az." : ""), pct);

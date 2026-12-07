@@ -41,7 +41,9 @@ public final class MapControlApplication extends Application {
             return;
         }
         featuresStarted = true;
+        com.mapcontrol.debugtools.NavTripLog.onAppStart(this); // yalnız debug: Google yönlendirme kaydı
         com.mapcontrol.debugtools.UsbBackup.onAppStart(this); // yalnız debug derlemede iş yapar
+        com.mapcontrol.debugtools.QnxLayerKeep.onAppStart(this); // yalnız debug: gizlenen küme katmanını geri al
         com.mapcontrol.util.MainLoopShield.install();
         finishRecordingOnCrash();
         com.mapcontrol.util.ProcessExitLog.reportAsync(this);

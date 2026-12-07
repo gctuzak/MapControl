@@ -72,6 +72,7 @@ public final class LauncherMediaNotificationListener extends NotificationListene
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
+        com.mapcontrol.debugtools.NavTripLog.posted(this, sbn); // yalnız debug derlemede iş yapar
         GoogleMapsNavNotificationCoordinator.onNotificationPosted(this, sbn);
         NavigationSource.onNotificationPosted(this, sbn);
     }
@@ -82,6 +83,7 @@ public final class LauncherMediaNotificationListener extends NotificationListene
      */
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap, int reason) {
+        com.mapcontrol.debugtools.NavTripLog.removed(this, sbn, reason);
         if (sbn != null && "com.google.android.apps.maps".equals(sbn.getPackageName())) {
             android.os.Bundle x = sbn.getNotification().extras;
             com.mapcontrol.util.DiagJournal.event("bildirim", "google kaldirildi neden=" + reason + " id=" + sbn.getId()
@@ -103,6 +105,7 @@ public final class LauncherMediaNotificationListener extends NotificationListene
     public void onListenerDisconnected() {
         connected = false;
         com.mapcontrol.util.DiagJournal.event("bildirim", "dinleyici koptu");
+        com.mapcontrol.debugtools.NavTripLog.event(this, "bildirim dinleyicisi koptu");
         GoogleMapsNavNotificationCoordinator.onListenerDisconnected();
         NavigationSource.onListenerDisconnected();
         BtSessionWatcher.stop();

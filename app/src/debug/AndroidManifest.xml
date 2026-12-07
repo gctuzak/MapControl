@@ -7,6 +7,20 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Küme maske denemesi için düz test deseni; yalnız adb kabuğu açabilir. -->
+        <activity
+            android:name="com.mapcontrol.debugtools.TestPatternActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:taskAffinity="com.mapcontrol.debugtools.pattern"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- Küme harita alanı testi; yalnız adb kabuğu (DUMP) gönderebilir. -->
+        <receiver
+            android:name="com.mapcontrol.debugtools.NaviAreaProbeReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
         <receiver
             android:name="com.mapcontrol.debugtools.UsbBackupReceiver"
             android:exported="true">
