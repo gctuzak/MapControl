@@ -21,7 +21,6 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
-import com.google.android.filament.ToneMapper
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.UiHelper
@@ -81,8 +80,18 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     // --- Bakış (derece): varsayılan bakışa ([DEFAULT_YAW], [DEFAULT_PITCH]) göre sürüklemeyle eklenen sapma ---
     private var yaw = 0f
     private var pitch = 0f
-    private var returnAnim: ValueAnimator? = null
-    private val returnRun = Runnable { startReturn() }
+    // Kapı / cam / bagaj / tavan / lastik değişince kamera ilgili yere döner (Tiggo sahnesiyle aynı kural); elle çevirince
+    // yeni bir değişikliğe kadar kullanıcının bıraktığı açıda kalır.
+    private val focus = CarCameraFocus()
+    private var focusing = false
+    private var targetYaw = 0f
+    private var targetPitch = 0f
+    private var held = false
+    private var focusDoors = 0
+    private var focusWindows = 0
+    private var focusHood = false
+    private var focusTrunk = false
+    private var focusRoof = false
 
     // --- Dokunuş ---
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -134,6 +143,18 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     private var shadeNode = 0
     private val rest = HashMap<Int, FloatArray>()
     private var paintMats: List<MaterialInstance> = emptyList()
+    private var plateMats: List<MaterialInstance> = emptyList()
+    private var plateTexture: Texture? = null
+    private var showBeam = HomeScreenPrefs.headlightBeam(context)
+    // Alan olarak tutulur: SharedPreferences dinleyicileri zayıf başvuruyla saklar.
+    private val plateListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == LicensePlate.KEY) { applyPlate(); requestFrame() }
+    }
+    private val beamListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == HomeScreenPrefs.KEY_HEADLIGHT_BEAM) { showBeam = HomeScreenPrefs.headlightBeam(context); requestFrame() }
+    }
+    private fun plateStore() = context.applicationContext.getSharedPreferences(CarColorPrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    private fun beamStore() = context.applicationContext.getSharedPreferences("launcher_settings", android.content.Context.MODE_PRIVATE)
     private val lampMats = Array<List<MaterialInstance>>(LAMP_KEYS.size) { emptyList() }
 
     private val trunkEase = PathInterpolator(0.4f, 0f, 0.2f, 1f)
@@ -188,6 +209,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
 
     fun setTrunk(open: Boolean, animate: Boolean) {
         val t = if (open) 1f else 0f
+        focusTrunk = open
+        updateFocus()
         if (t == trunkTarget && (animate || trunk == t)) return
         trunkTarget = t
         if (!animate) trunk = t else { trunkFrom = trunk; trunkStart = 0L }
@@ -195,6 +218,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     }
 
     fun setHood(open: Boolean, animate: Boolean) {
+        focusHood = open
+        updateFocus()
         if (hood.set(open, animate)) requestFrame()
     }
 
@@ -203,6 +228,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         if (wheel == tireAlert) return
         tireAlert = wheel
         tireStart = if (wheel != null && animate) 0L else -1L
+        updateFocus()
         requestFrame()
     }
 
@@ -210,6 +236,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     fun setDoors(open: BooleanArray, animate: Boolean) {
         var changed = false
         for (i in doors.indices) changed = doors[i].set(open[i], animate) or changed
+        focusDoors = open.indices.fold(0) { m, i -> if (open[i]) m or (1 shl i) else m }
+        updateFocus()
         if (changed) requestFrame()
     }
 
@@ -217,6 +245,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     fun setWindows(open: BooleanArray, animate: Boolean) {
         var changed = false
         for (i in windows.indices) changed = windows[i].set(open[i], animate) or changed
+        focusWindows = open.indices.fold(0) { m, i -> if (open[i]) m or (1 shl i) else m }
+        updateFocus()
         if (changed) requestFrame()
     }
 
@@ -226,6 +256,20 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         shade = shadeOpen
         glass = glassOpen
         tilt = vent
+        focusRoof = vent || glassOpen > 0.05f
+        updateFocus()
+        requestFrame()
+    }
+
+    /** [CarCameraPolicy] açısı burundan sağa doğru artar; bu modelde burun +Z, sağ -X olduğu için sapma ters işaretlidir. */
+    private fun updateFocus() {
+        val pose = focus.update(CarCameraPolicy.State(
+            doorMask = focusDoors, windowMask = focusWindows, hood = focusHood, trunk = focusTrunk,
+            roof = focusRoof, tires = setOfNotNull(tireAlert))) ?: return
+        targetYaw = -pose.yaw - DEFAULT_YAW
+        targetPitch = pose.pitch - DEFAULT_PITCH
+        if (engine == null) { yaw = targetYaw; pitch = targetPitch; return }
+        focusing = true
         requestFrame()
     }
 
@@ -240,11 +284,10 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         return face.target to (CarTapProjection.outline(c, face) ?: return null)
     }
 
-    /** Balon açıkken araç varsayılan bakışa dönmesin (vurgu camın üstünde kalsın). */
+    /** Balon açıkken kamera odak değiştirmesin (vurgu camın üstünde kalsın); kapanınca bekleyen odak uygulanır. */
     fun holdView(on: Boolean) {
-        returnAnim?.cancel()
-        removeCallbacks(returnRun)
-        if (!on) postDelayed(returnRun, RETURN_DELAY_MS)
+        held = on
+        if (!on) requestFrame()
     }
 
     /** Nesnenin dünya kutusu (alt, üst köşe); düğümler yalnız ötelenmiş. */
@@ -288,65 +331,40 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
 
     fun setActive(on: Boolean) {
         active = on
-        if (on) requestFrame() else {
-            returnAnim?.cancel()
-            removeCallbacks(returnRun)
-        }
+        if (on) requestFrame()
     }
 
     /**
      * Sürükleme: eşik aşılınca true döner ve araç döner (dokunuş ata görünüme tıklama olarak gitmez); eşik aşılmadıysa false
-     * (dokunuş araç detayını açar).
+     * (dokunuş araç detayını açar). Hız ve sınırlar Tiggo sahnesiyle aynı; ekran koordinatı, araç döndürülmüş görünümde de
+     * eksenler sabit kalsın diye.
      */
     fun onDrag(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
+                downX = e.rawX; downY = e.rawY; lastX = e.rawX; lastY = e.rawY
                 dragging = false
-                returnAnim?.cancel()
-                removeCallbacks(returnRun)
+                parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!dragging && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) {
-                    dragging = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    lastX = e.x; lastY = e.y
-                }
+                if (!dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) dragging = true
                 if (dragging) {
-                    val k = DRAG_DEG_PER_DP / resources.displayMetrics.density
-                    yaw += (e.x - lastX) * k
-                    pitch = (DEFAULT_PITCH + pitch + (e.y - lastY) * k * 0.6f).coerceIn(MIN_PITCH, MAX_PITCH) - DEFAULT_PITCH
-                    lastX = e.x; lastY = e.y
+                    yaw = (yaw - (e.rawX - lastX) * DRAG_YAW_PER_PX) % 360f
+                    pitch = (DEFAULT_PITCH + pitch + (e.rawY - lastY) * DRAG_PITCH_PER_PX).coerceIn(MIN_PITCH, MAX_PITCH) - DEFAULT_PITCH
+                    focus.orbit()
+                    focusing = false
+                    lastX = e.rawX; lastY = e.rawY
                     requestFrame()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 val was = dragging
                 dragging = false
-                if (was) postDelayed(returnRun, RETURN_DELAY_MS)
                 return was
             }
         }
         return dragging
-    }
-
-    private fun startReturn() {
-        if (!active) { yaw = 0f; pitch = 0f; return }
-        val y0 = yaw
-        val p0 = pitch
-        // En kısa yoldan dön (tam turları at).
-        val dy = ((-y0 + 540f) % 360f) - 180f
-        returnAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = RETURN_MS
-            interpolator = trunkEase
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                yaw = y0 + dy * f
-                pitch = p0 - p0 * f
-                requestFrame()
-            }
-            start()
-        }
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -354,6 +372,9 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        plateStore().registerOnSharedPreferenceChangeListener(plateListener)
+        beamStore().registerOnSharedPreferenceChangeListener(beamListener)
+        showBeam = HomeScreenPrefs.headlightBeam(context)
         if (failed) return
         try {
             setUp()
@@ -369,8 +390,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         frameQueued = false
-        returnAnim?.cancel()
-        removeCallbacks(returnRun)
+        plateStore().unregisterOnSharedPreferenceChangeListener(plateListener)
+        beamStore().unregisterOnSharedPreferenceChangeListener(beamListener)
         tearDown()
         super.onDetachedFromWindow()
     }
@@ -392,28 +413,29 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
             scene = sc
             camera = cam
             blendMode = View.BlendMode.TRANSLUCENT
-            antiAliasing = View.AntiAliasing.FXAA
-            bloomOptions = bloomOptions.apply { enabled = true; strength = 0.12f; levels = 5 }
+            antiAliasing = View.AntiAliasing.NONE
+            multiSampleAntiAliasingOptions = multiSampleAntiAliasingOptions.apply { enabled = true; sampleCount = 4 }
+            bloomOptions = bloomOptions.apply { enabled = true; strength = 0.095f; resolution = 360; threshold = true; highlight = 100f }
             ambientOcclusionOptions = ambientOcclusionOptions.apply { enabled = false }
             dynamicResolutionOptions = dynamicResolutionOptions.apply { enabled = false }
         }
 
-        // Renkleri soldurmayan ton eşleme (varsayılan film eğrisi boyayı matlaştırır)
-        val cg = ColorGrading.Builder().toneMapper(ToneMapper.PBRNeutralToneMapper()).contrast(1.06f).saturation(1.08f).build(e)
-        grading = cg
-        fView?.colorGrading = cg
-
-        // Güneş + stüdyo ortamı (yansımalar için; kodla üretilir, dosya yok)
+        // Işık düzeni Tiggo sahnesiyle ([Car3DStageView]) aynı: koyu stüdyoda keskin ışık şeritleri boyayı parlatır. O sahnede
+        // burun +X, burada +Z olduğundan ortam ve güneş yönü 90 derece çevrilir.
+        val night = LauncherTheme.night
         sun = EntityManager.get().create()
-        LightManager.Builder(LightManager.Type.SUN)
-            .color(1f, 0.98f, 0.95f).intensity(SUN_LUX).direction(0.35f, -1f, -0.25f)
+        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+            .color(1f, 1f, 1f).intensity(if (night) 110_000f else 100_000f).direction(0.45f, -0.78f, -0.42f)
             .castShadows(false).build(e, sun)
         sc.addEntity(sun)
         val env = studioEnvironment(e)
         envTex = env
-        // Dağınık ışık (küresel harmonik: sabit + yukarıdan degrade); yansıma haritası yalnız parlamaları verir.
-        val irradiance = floatArrayOf(0.75f, 0.76f, 0.79f, 0.35f, 0.35f, 0.36f, 0f, 0f, 0f, 0f, 0f, 0f)
-        ibl = IndirectLight.Builder().reflections(env).irradiance(2, irradiance).intensity(IBL_INTENSITY).build(e)
+        val gain = if (night) 1.0f else 0.80f
+        val bands = floatArrayOf(0.78f, 0.32f, 0.10f, 0.09f, 0.04f, 0.03f, 0.17f, 0.03f, 0.05f)
+        ibl = IndirectLight.Builder().reflections(env)
+            .irradiance(3, FloatArray(bands.size * 3) { bands[it / 3] * gain })
+            .rotation(floatArrayOf(0f, 0f, 1f, 0f, 1f, 0f, -1f, 0f, 0f))
+            .intensity(if (night) 36_000f else 34_000f).build(e)
         sc.indirectLight = ibl
 
         // Model
@@ -454,6 +476,8 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         }
         val mats = a.instance.materialInstances.toList()
         paintMats = mats.filter { it.name == MAT_PAINT }
+        plateMats = mats.filter { it.name == MAT_PLATE }
+        applyPlate()
         for (i in LAMP_KEYS.indices) lampMats[i] = mats.filter { it.name in LAMP_KEYS[i] }
         LLog.i("Car3D", "model yüklendi: ${bytes.size / 1024} KB, ${a.entities.size} öğe, boya=${paintMats.size}, " +
             "bagaj=${tailgate != 0}, kapı=${doorNodes.count { it != 0 }}, cam=${windowNodes.count { it != 0 }}, tavan=${sunroof != 0}, perde=${shadeNode != 0}")
@@ -499,6 +523,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         loader?.destroy(); loader = null
         provider?.let { it.destroyMaterials(); it.destroy() }; provider = null
         ibl?.let { e.destroyIndirectLight(it) }; ibl = null
+        plateTexture?.let { e.destroyTexture(it) }; plateTexture = null
         envTex?.let { e.destroyTexture(it) }; envTex = null
         grading?.let { e.destroyColorGrading(it) }; grading = null
         if (sun != 0) { e.destroyEntity(sun); EntityManager.get().destroy(sun); sun = 0 }
@@ -508,6 +533,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         scene?.let { e.destroyScene(it) }; scene = null
         camera?.let { val ent = it.entity; e.destroyCameraComponent(ent); EntityManager.get().destroy(ent) }; camera = null
         paintMats = emptyList()
+        plateMats = emptyList()
         for (i in lampMats.indices) lampMats[i] = emptyList()
         rest.clear()
         tailgate = 0; sunroof = 0; shadeNode = 0; hoodNode = 0; beam = 0
@@ -552,6 +578,19 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
                 lampNow[i] += d * (1f - exp(-dt / tau))
                 more = true
             } else lampNow[i] = lampTarget[i]
+        }
+
+        if (focusing && !dragging && !held) {
+            val d = ((targetYaw - yaw + 540f) % 360f) - 180f
+            val dp = targetPitch - pitch
+            if (abs(d) > 0.08f || abs(dp) > 0.05f) {
+                val k = (dt * FOCUS_SPEED).coerceIn(0f, 1f)
+                yaw += d * k
+                pitch += dp * k
+                more = true
+            } else {
+                yaw = targetYaw; pitch = targetPitch; focusing = false
+            }
         }
 
         applyPose(e)
@@ -621,7 +660,30 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
 
     private fun applyPaint() {
         val c = PAINT_LINEAR[paint] ?: return
-        for (m in paintMats) m.setParameter("baseColorFactor", c[0], c[1], c[2], 1f)
+        for (m in paintMats) {
+            m.setParameter("baseColorFactor", (c[0] * PAINT_GAIN).coerceAtMost(1f), (c[1] * PAINT_GAIN).coerceAtMost(1f),
+                (c[2] * PAINT_GAIN).coerceAtMost(1f), 1f)
+            // Tiggo modellerindeki gibi pürüzsüz boya ve vernik.
+            if (m.material.hasParameter("roughnessFactor")) m.setParameter("roughnessFactor", PAINT_ROUGHNESS)
+            if (m.material.hasParameter("clearCoatRoughnessFactor")) m.setParameter("clearCoatRoughnessFactor", 0.07f)
+        }
+    }
+
+    /** Plaka yazısı (Ana ekran ayarı) iki plaka yüzeyine dokunur; boşsa yalnız TR şeritli boş plaka. */
+    private fun applyPlate() {
+        val e = engine ?: return
+        if (plateMats.isEmpty()) return
+        val bitmap = LicensePlate.bitmap(context)
+        val texture = plateTexture ?: Texture.Builder().width(bitmap.width).height(bitmap.height).levels(0xff)
+            .sampler(Texture.Sampler.SAMPLER_2D).format(Texture.InternalFormat.SRGB8_A8).build(e).also { plateTexture = it }
+        com.google.android.filament.android.TextureHelper.setBitmap(e, texture, 0, bitmap)
+        texture.generateMipmaps(e)
+        val sampler = com.google.android.filament.TextureSampler(
+            com.google.android.filament.TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+            com.google.android.filament.TextureSampler.MagFilter.LINEAR,
+            com.google.android.filament.TextureSampler.WrapMode.CLAMP_TO_EDGE)
+        sampler.anisotropy = 8f
+        for (m in plateMats) m.setParameter("baseColorMap", texture, sampler)
     }
 
     private fun applyLamps() {
@@ -652,7 +714,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
     /** Huzme far düzeyiyle belirir; sönükken çizimden çıkar. */
     private fun applyBeam() {
         val level = lampNow[LAMP_HEAD]
-        val show = level > 0.004f
+        val show = level > 0.004f && showBeam
         if (beam != 0 && show != beamShown) {
             if (show) scene?.addEntity(beam) else scene?.removeEntity(beam)
             beamShown = show
@@ -782,6 +844,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         val NODE_DOORS = arrayOf("DoorFL", "DoorFR", "DoorRL", "DoorRR")
         val NODE_WINDOWS = arrayOf("GlassFL", "GlassFR", "GlassRL", "GlassRR")
         const val MAT_PAINT = "CarPaint"
+        const val MAT_PLATE = "NumberPlate"
 
         private const val LAMP_HEAD = 0
         private const val LAMP_DRL_L = 1
@@ -805,19 +868,19 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         private val WHITE = floatArrayOf(1f, 0.97f, 0.92f)
         private val RED = floatArrayOf(1f, 0.0f, 0.0f)
         private val AMBER = floatArrayOf(1f, 0.30f, 0.0f)
-        private const val HEAD_LEVEL = 3.5f
-        private const val DRL_LEVEL = 1.8f
-        private const val TAIL_LEVEL = 1.4f
-        private const val TURN_LEVEL = 3f
+        private const val HEAD_LEVEL = 8f
+        private const val DRL_LEVEL = 3f
+        private const val TAIL_LEVEL = 2.5f
+        private const val TURN_LEVEL = 6f
         /** Farla birlikte stoplar hafif yanar (park lambası), frende tam. */
         private const val TAIL_POSITION = 0.35f
         private const val LAMP_IN_S = 0.06f
         private const val LAMP_OUT_S = 0.18f
 
         /** Sahne aydınlığı: kamera duyarlılığı, güneş (lux) ve ortam ışığı. */
-        private const val EXPOSURE_ISO = 160f
-        private const val SUN_LUX = 80_000f
-        private const val IBL_INTENSITY = 36_000f
+        private const val EXPOSURE_ISO = 100f
+        private const val PAINT_GAIN = 1.12f
+        private const val PAINT_ROUGHNESS = 0.10f
 
         private const val HOOD_DEG = 42f
         private const val HOOD_MS = 1300f
@@ -825,7 +888,7 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         private const val TIRE_PULSE_LOW = 0.35f
         private const val TIRE_LEVEL = 1.6f
         private const val DAY_PLATFORM = 3.2f
-        private const val DAY_BEAM = 0.5f
+        private const val DAY_BEAM = 0.8f
         private const val TRUNK_DEG = 62f
         private const val TRUNK_MS = 1600f
         private const val DOOR_DEG = 55f
@@ -839,13 +902,13 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
         private const val ROOF_TAP_BACK = 0.9f
 
         /** Varsayılan bakış: sol ön çapraz (burun solda), hafif yukarıdan. */
-        private const val DEFAULT_YAW = 40f
-        private const val DEFAULT_PITCH = 15f
-        private const val MIN_PITCH = 4f
-        private const val MAX_PITCH = 24f
-        private const val DRAG_DEG_PER_DP = 0.45f
-        private const val RETURN_DELAY_MS = 6000L
-        private const val RETURN_MS = 900L
+        private const val DEFAULT_YAW = -38f
+        private const val DEFAULT_PITCH = 11f
+        private const val MIN_PITCH = 6f
+        private const val MAX_PITCH = 55f
+        private const val DRAG_YAW_PER_PX = 0.35f
+        private const val DRAG_PITCH_PER_PX = 0.25f
+        private const val FOCUS_SPEED = 2.6f
         private const val FOV_DEG = 28.0
         /** 3D görüntü [CarStageView] kutusunun dışına bu oranda taşar (kutunun kısa kenarına göre, iki yandan); dokunuş kutuda kalır. */
         const val OVERFLOW = 0.45f
@@ -889,56 +952,36 @@ internal class Car3DLayer(context: Context, private val assetPath: String) : Tex
          * Yumuşak stüdyo ortamı (küp harita, 64 px yüz): koyu zemin, açık gri gökyüzü degradesi ve tepede iki uzun ışık
          * kutusu. Boya ve camda yansıma çizgisi verir; ön filtreli mip'ler Filament'te üretilir.
          */
+        /** Tiggo sahnesindeki stüdyo yansıma küpü: koyu kubbe, tavan ve yanlarda iki dar ışık şeridi. */
         private fun studioEnvironment(e: Engine): Texture {
-            val s = 64
-            val tex = Texture.Builder()
-                .width(s).height(s).levels(7)
-                .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
-                .format(Texture.InternalFormat.R11F_G11F_B10F)
-                .build(e)
-            val faceBytes = s * s * 3 * 4
-            val buf = ByteBuffer.allocateDirect(faceBytes * 6).order(ByteOrder.nativeOrder())
-            val fb = buf.asFloatBuffer()
-            for (face in 0 until 6) {
-                for (y in 0 until s) for (x in 0 until s) {
-                    val u = (x + 0.5f) / s * 2f - 1f
-                    val v = (y + 0.5f) / s * 2f - 1f
-                    // OpenGL küp yüz yönleri (+X, -X, +Y, -Y, +Z, -Z)
-                    val d = when (face) {
-                        0 -> floatArrayOf(1f, -v, -u)
-                        1 -> floatArrayOf(-1f, -v, u)
-                        2 -> floatArrayOf(u, 1f, v)
-                        3 -> floatArrayOf(u, -1f, -v)
-                        4 -> floatArrayOf(u, -v, 1f)
-                        else -> floatArrayOf(-u, -v, -1f)
+            val levels = 6
+            val base = 64
+            val tex = Texture.Builder().width(base).height(base).levels(levels)
+                .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA8).build(e)
+            for (level in 0 until levels) {
+                val size = (base shr level).coerceAtLeast(1)
+                val faceBytes = size * size * 4
+                val buf = ByteBuffer.allocateDirect(faceBytes * 6)
+                val blur = level.toFloat() / (levels - 1)
+                for (face in 0 until 6) for (y in 0 until size) {
+                    val v = if (size > 1) y.toFloat() / (size - 1) * 2f - 1f else 0f
+                    for (x in 0 until size) {
+                        val u = if (size > 1) x.toFloat() / (size - 1) * 2f - 1f else 0f
+                        val d = ((abs(u) - 0.43f) / (0.16f + blur * 0.18f))
+                        val strip = exp(-d * d)
+                        val lum = when (face) {
+                            2 -> 0.085f + 0.80f * strip
+                            3 -> 0.025f + 0.025f * blur
+                            else -> 0.085f + 0.86f * strip * ((1f - v) * 0.5f).coerceIn(0.15f, 1f)
+                        }
+                        val c = (lum.coerceIn(0f, 1f) * 255f).toInt().toByte()
+                        buf.put(c); buf.put(c); buf.put(c); buf.put(255.toByte())
                     }
-                    val n = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-                    val dx = d[0] / n; val dy = d[1] / n; val dz = d[2] / n
-                    var r: Float
-                    var g: Float
-                    var b: Float
-                    if (dy < 0f) { // zemin
-                        val k = 0.05f + 0.06f * (1f + dy)
-                        r = k; g = k; b = k * 1.05f
-                    } else { // gökyüzü: ufukta açık, tepede biraz koyu
-                        val k = 0.74f - 0.3f * dy
-                        r = k * 0.95f; g = k; b = k * 1.08f
-                        // tepede, araç boyunca iki ışık kutusu
-                        if (dy > 0.75f && abs(dx) < 0.18f && abs(dz) < 0.55f) { r = 6f; g = 6f; b = 6f }
-                        if (dy > 0.55f && abs(dx - 0.45f) < 0.06f && abs(dz) < 0.6f) { r = 3f; g = 3f; b = 3f }
-                        // iki yanda ve uçlarda geniş yumuşak kutular: gövde yanlarında parlak yansıma şeridi
-                        if (dy in 0.14f..0.45f && abs(dz) < 0.65f && abs(dx) > 0.6f) { r = 3.2f; g = 3.2f; b = 3.3f }
-                        if (dy in 0.2f..0.45f && abs(dx) < 0.45f && abs(dz) > 0.7f) { r = 2.2f; g = 2.2f; b = 2.3f }
-                        // ufukta yumuşak yan ışık bandı
-                        if (dy < 0.12f) { val h = (0.12f - dy) / 0.12f; r += h * 0.6f; g += h * 0.6f; b += h * 0.65f }
-                    }
-                    fb.put(r); fb.put(g); fb.put(b)
                 }
+                buf.flip()
+                tex.setImage(e, level, Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.UBYTE),
+                    IntArray(6) { it * faceBytes })
             }
-            buf.rewind()
-            val desc = Texture.PixelBufferDescriptor(buf, Texture.Format.RGB, Texture.Type.FLOAT)
-            val offsets = IntArray(6) { it * faceBytes }
-            tex.generatePrefilterMipmap(e, desc, offsets, Texture.PrefilterOptions())
             return tex
         }
     }

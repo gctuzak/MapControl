@@ -100,7 +100,7 @@ object HomeScreenPrefs {
     @JvmStatic fun isTiggo83dActive(context: Context): Boolean =
         isTiggo8Selected(context) && tiggo8Model3d(context)
 
-    @JvmStatic fun supportsLicensePlate(context: Context): Boolean = is3dActive(context)
+    @JvmStatic fun supportsLicensePlate(context: Context): Boolean = is3dActive(context) || hasCarLayer3d(context)
 
     /** Shared editor for the home-screen settings card and the launcher's direct Plate button. */
     @JvmStatic fun editLicensePlate(context: Context, onSaved: Runnable?) {
@@ -110,7 +110,10 @@ object HomeScreenPrefs {
     @JvmStatic fun licensePlateNumber(context: Context): String = LicensePlate.currentNumber(context)
 
     /** Both Tiggo scenes use the same optional headlight beam. */
-    @JvmStatic fun supportsHeadlightBeam(context: Context): Boolean = is3dActive(context)
+    @JvmStatic fun supportsHeadlightBeam(context: Context): Boolean = is3dActive(context) || hasCarLayer3d(context)
+
+    /** Kişisel Jaecoo 3D katmanı seçili mi (plaka ve far huzmesi ayarı onda da geçerli). */
+    private fun hasCarLayer3d(context: Context): Boolean = CarModel.compute(context).scene3d != null && car3d(context)
 
     @JvmStatic fun setCarModelIndex(context: Context, index: Int) {
         // A manual selection must also win over an earlier emulator/demo preview.
