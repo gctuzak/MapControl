@@ -5,11 +5,17 @@
 Plaka dokusu uygulamada çizilir (LicensePlate); buradaki doku yer tutucudur. Koordinatlar glTF: burun +Z, sol +X.
 """
 import json
+import math
 import struct
 import sys
 import zlib
 
-BEAM_Y, BEAM_Z0, BEAM_Z1, BEAM_W0, BEAM_W1 = 0.64, 2.16, 3.75, 0.80, 1.15
+# Far başına bir ışık konisi: eksen boyunca 60 derece aralıklı üç yüzey (her bakış açısından görünsün). Başlangıç lambada.
+BEAM_FROM, BEAM_TO = (0.745, 0.66, 2.20), (0.98, 0.30, 4.05)
+BEAM_R0, BEAM_R1 = 0.07, 0.34
+# Plakanın yazılı yüzünün yüksekliği (gerçek TR plakası 52 x 11 cm). Yuvanın üstte ve altta kalan payı, dokunun koyu kenarı
+# uzatılarak plakalık çerçevesi olur (örnekleyici kenarda kırpar).
+PLATE_FACE_H = 0.110
 # Modeldeki siyah plaka yuvaları (düz ön/arka görünümde iki açıdan ölçüldü): merkez, genişlik, yükseklik. Yuvayı örtsün diye
 # her kenardan 2 mm taşar ve yüzeyin 5 mm önünde durur.
 FRONT = ((0.0, 0.5305, 2.419), 0.519, 0.145)
@@ -29,10 +35,10 @@ def smooth(t):
 
 
 def beam_pixel(x, y):
-    u = x / 127 * 2 - 1          # yan
+    u = x / 127 * 2 - 1          # eksene dik
     t = y / 127                  # farlardan uzaklık
-    a = 0.42 * smooth(t / 0.10) * (1 - t) ** 1.6 * smooth((1 - abs(u)) / 0.55)
-    return (224, 240, 255, int(a * 255 + 0.5))
+    a = 0.50 * smooth(t / 0.04) * (1 - t) ** 1.5 * smooth((1 - abs(u)) / 0.9)
+    return (226, 241, 255, int(a * 255 + 0.5))
 
 
 def main(src, dst):
@@ -74,16 +80,35 @@ def main(src, dst):
         doc["textures"].append({"source": len(doc["images"]) - 1, "sampler": len(doc["samplers"]) - 1})
         return len(doc["textures"]) - 1
 
+    if any(n.get("name") == "PlateFront" for n in doc["nodes"]):
+        sys.exit("Bu glb'ye extras zaten uygulanmış; prepare_j7 çıktısını ver (git: c4bd454:app/src/main/assets/car3d/jaecoo7.glb).")
     doc.setdefault("samplers", [])
     uvs = [(0, 0), (1, 0), (0, 1), (1, 1)]  # sol üst, sağ üst, sol alt, sağ alt
 
-    # Huzme: tek yatay yelpaze, dokunun üstü farlarda
+    # Huzme
     beam_mat = next(i for i, m in enumerate(doc["materials"]) if m["name"] == "Beam_Air")
     doc["materials"][beam_mat]["pbrMetallicRoughness"]["baseColorTexture"] = {"index": texture(png(128, 128, beam_pixel))}
     beam_node = next(n for n in doc["nodes"] if n.get("name") == "Beam")
-    doc["meshes"][beam_node["mesh"]]["primitives"] = [quad(
-        [(-BEAM_W0, BEAM_Y, BEAM_Z0), (BEAM_W0, BEAM_Y, BEAM_Z0), (-BEAM_W1, BEAM_Y, BEAM_Z1), (BEAM_W1, BEAM_Y, BEAM_Z1)],
-        uvs, (0.0, 1.0, 0.0), beam_mat)]
+    primitives = []
+    for side in (1, -1):
+        start = (BEAM_FROM[0] * side, BEAM_FROM[1], BEAM_FROM[2])
+        end = (BEAM_TO[0] * side, BEAM_TO[1], BEAM_TO[2])
+        axis = [e - b for b, e in zip(start, end)]
+        length = math.sqrt(sum(c * c for c in axis))
+        axis = [c / length for c in axis]
+        across = [axis[2], 0.0, -axis[0]]
+        norm = math.sqrt(sum(c * c for c in across))
+        across = [c / norm for c in across]
+        upward = [axis[1] * across[2] - axis[2] * across[1], axis[2] * across[0] - axis[0] * across[2],
+                  axis[0] * across[1] - axis[1] * across[0]]
+        for degrees in (0, 60, 120):
+            c, sn = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+            d = [across[k] * c + upward[k] * sn for k in range(3)]
+            n = [-across[k] * sn + upward[k] * c for k in range(3)]
+            corners = [tuple(start[k] - d[k] * BEAM_R0 for k in range(3)), tuple(start[k] + d[k] * BEAM_R0 for k in range(3)),
+                       tuple(end[k] - d[k] * BEAM_R1 for k in range(3)), tuple(end[k] + d[k] * BEAM_R1 for k in range(3))]
+            primitives.append(quad(corners, uvs, tuple(n), beam_mat))
+    doc["meshes"][beam_node["mesh"]]["primitives"] = primitives
 
     # Plakalar
     doc["materials"].append({"name": "NumberPlate", "doubleSided": True, "extensions": {"KHR_materials_unlit": {}},
@@ -97,8 +122,10 @@ def main(src, dst):
         x, y, z = cx - origin[0], cy - origin[1], cz - origin[2]
         left, right = x - facing * width / 2, x + facing * width / 2
         top, bottom = y + height / 2, y - height / 2
+        margin = (height / min(height, PLATE_FACE_H * width / 0.519) - 1) / 2
+        slot_uvs = [(0, -margin), (1, -margin), (0, 1 + margin), (1, 1 + margin)]
         doc["meshes"].append({"name": name, "primitives": [quad(
-            [(left, top, z), (right, top, z), (left, bottom, z), (right, bottom, z)], uvs, (0.0, 0.0, float(facing)), plate_mat)]})
+            [(left, top, z), (right, top, z), (left, bottom, z), (right, bottom, z)], slot_uvs, (0.0, 0.0, float(facing)), plate_mat)]})
         doc["nodes"].append({"name": name, "mesh": len(doc["meshes"]) - 1})
         parent.setdefault("children", []).append(len(doc["nodes"]) - 1)
 
